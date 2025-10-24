@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>모바일 실시간 액션 배틀</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <style>
+        body { margin: 0; display: flex; flex-direction: column; align-items: center; background-color: #333; color: white; }
+        canvas { border: 5px solid #555; background-color: #111; touch-action: none; }
+        
+        /* 가상 조이스틱 (좌측 하단) */
+        #joystickArea {
+            position: absolute; left: 0; bottom: 0; 
+            width: 50%; height: 200px; /* 화면의 왼쪽 절반 */
+            /* border: 1px solid rgba(255, 255, 255, 0.5); /* 디버그용 */
+        }
+        
+        /* 공격 버튼 (우측 하단) */
+        #attackButton {
+            position: absolute; right: 20px; bottom: 20px;
+            width: 80px; height: 80px; border-radius: 50%;
+            background-color: #007bff; color: white; font-size: 24px;
+            border: 4px solid white; line-height: 70px; text-align: center;
+            user-select: none; cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+    <h1>실시간 배틀! 체력을 깎아라</h1>
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+    
+    <div id="joystickArea"></div>
+    <div id="attackButton">공격</div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const joystickArea = document.getElementById('joystickArea');
+        const attackButton = document.getElementById('attackButton');
+
+        // 게임 설정
+        const GAME_SPEED = 60; // FPS
+        let gameOver = false;
+        let gameResult = "";
+
+        // --- 플레이어 및 적 객체 ---
+        
+        // 플레이어 (네모)
+        const player = {
+            x: 100, y: 300, size: 20, color: 'blue', health: 100, maxHealth: 100,
+            dx: 0, dy: 0, speed: 4
+        };
+        
+        // 적 (세모)
+        const enemy = {
+            x: 700, y: 300, size: 20, color: 'red', health: 100, maxHealth: 100,
+            lastAttack: 0, attackInterval: 60 // 60 프레임마다 공격 (1초)
+        };
+        
+        // 총알 배열
+        let playerBullets = [];
+        let enemyBullets = [];
+
+        // --- 가상 조이스틱 관련 변수 ---
+        let joystickTouchId = null;
+        let joystickCenter = { x: 0, y: 0 };
+        let joystickCurrent = { x: 0, y: 0 };
+        
+        // --- 이벤트 리스너 설정 ---
+
+        // 가상 조이스틱 (터치 시작)
+        joystickArea.addEventListener('touchstart', (e) => {
+            if (joystickTouchId === null) {
+                e.preventDefault();
+                const touch = e.changedTouches[0];
+                joystickTouchId = touch.identifier;
+                // 터치 위치를 조이스틱의 원점으로 설정
+                joystickCenter = { x: touch.clientX, y: touch.clientY };
+                joystickCurrent = { x: touch.clientX, y: touch.clientY };
+            }
+        });
+
+        // 가상 조이스틱 (터치 이동)
+        joystickArea.addEventListener('touchmove', (e) => {
+            for (let touch of e.changedTouches) {
+                if (touch.identifier === joystickTouchId) {
+                    e.preventDefault();
+                    joystickCurrent = { x: touch.clientX, y: touch.clientY };
+                    
+                    // 이동 방향 계산
+                    let dx = joystickCurrent.x - joystickCenter.x;
+                    let dy = joystickCurrent.y - joystickCenter.y;
+                    
+                    // 방향 벡터를 플레이어 속도에 반영
+                    let angle = Math.atan2(dy, dx);
+                    let distance = Math.min(Math.hypot(dx, dy), 50); // 최대 50 픽셀 제한
+                    
+                    player.dx = Math.cos(angle) * player.speed * (distance / 50);
+                    player.dy = Math.sin(angle) * player.speed * (distance / 50);
+                    break;
+                }
+            }
+        });
+
+        // 가상 조이스틱 (터치 끝)
+        joystickArea.addEventListener('touchend', (e) => {
+            for (let touch of e.changedTouches) {
+                if (touch.identifier === joystickTouchId) {
+                    e.preventDefault();
+                    joystickTouchId = null;
+                    player.dx = 0;
+                    player.dy = 0; // 멈춤
+                    break;
+                }
+            }
+        });
+        
+        // 공격 버튼 (터치)
+        attackButton.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            playerAttack();
+            attackButton.style.backgroundColor = '#0056b3'; // 누르는 효과
+        });
+        attackButton.addEventListener('touchend', (e) => {
+             attackButton.style.backgroundColor = '#007bff'; // 원래 색상
+        });
+
+
+        // --- 공격 및 게임 로직 함수 ---
+
+        function playerAttack() {
+            // 적을 향해 총알 발사
+            const angle = Math.atan2(enemy.y - player.y, enemy.x - player.x);
+            playerBullets.push({
+                x: player.x, y: player.y, size: 8, color: 'yellow', speed: 8,
+                dx: Math.cos(angle) * 8, dy: Math.sin(angle) * 8
+            });
+        }
+        
+        function enemyAttack() {
+            // 플레이어를 향해 총알 발사
+            const angle = Math.atan2(player.y - enemy.y, player.x - enemy.x);
+            enemyBullets.push({
+                x: enemy.x, y: enemy.y, size: 8, color: 'orange', speed: 5,
+                dx: Math.cos(angle) * 5, dy: Math.sin(angle) * 5
+            });
+        }
+
+        function updateGame() {
+            if (gameOver) return;
+
+            // 1. 플레이어 업데이트
+            player.x += player.dx;
+            player.y += player.dy;
+            
+            // 경계 제한
+            player.x = Math.max(player.size, Math.min(canvas.width - player.size, player.x));
+            player.y = Math.max(player.size, Math.min(canvas.height - player.size, player.y));
+            
+            // 2. 적 공격 타이머
+            enemy.lastAttack++;
+            if (enemy.lastAttack >= enemy.attackInterval) {
+                enemyAttack();
+                enemy.lastAttack = 0;
+            }
+
+            // 3. 총알 업데이트 및 충돌 체크
+            
+            // 플레이어 총알
+            playerBullets = playerBullets.filter(bullet => {
+                bullet.x += bullet.dx;
+                bullet.y += bullet.dy;
+                
+                // 적 충돌 체크
+                if (Math.hypot(bullet.x - enemy.x, bullet.y - enemy.y) < enemy.size + bullet.size) {
+                    enemy.health -= 5; // 데미지
+                    return false; // 총알 제거
+                }
+                
+                // 화면 밖 제거
+                return bullet.x > 0 && bullet.x < canvas.width && bullet.y > 0 && bullet.y < canvas.height;
+            });
+            
+            // 적 총알
+            enemyBullets = enemyBullets.filter(bullet => {
+                bullet.x += bullet.dx;
+                bullet.y += bullet.dy;
+                
+                // 플레이어 충돌 체크
+                if (Math.hypot(bullet.x - player.x, bullet.y - player.y) < player.size + bullet.size) {
+                    player.health -= 10; // 데미지
+                    return false; // 총알 제거
+                }
+                
+                // 화면 밖 제거
+                return bullet.x > 0 && bullet.x < canvas.width && bullet.y > 0 && bullet.y < canvas.height;
+            });
+
+            // 4. 승리/패배 조건 체크
+            if (player.health <= 0) {
+                gameOver = true;
+                gameResult = "패배! (적 승리)";
+            } else if (enemy.health <= 0) {
+                gameOver = true;
+                gameResult = "승리! (플레이어 승리)";
+            }
+
+            drawGame();
+            requestAnimationFrame(updateGame);
+        }
+
+        // --- 그리기 함수 ---
+
+        function drawGame() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // 1. 플레이어 그리기 (네모)
+            ctx.fillStyle = player.color;
+            ctx.fillRect(player.x - player.size, player.y - player.size, player.size * 2, player.size * 2);
+            
+            // 2. 적 그리기 (세모)
+            ctx.fillStyle = enemy.color;
+            ctx.beginPath();
+            ctx.moveTo(enemy.x, enemy.y - enemy.size * 1.5);
+            ctx.lineTo(enemy.x + enemy.size * 1.5, enemy.y + enemy.size * 1.5);
+            ctx.lineTo(enemy.x - enemy.size * 1.5, enemy.y + enemy.size * 1.5);
+            ctx.closePath();
+            ctx.fill();
+
+            // 3. 총알 그리기
+            playerBullets.forEach(b => {
+                ctx.fillStyle = b.color;
+                ctx.beginPath();
+                ctx.arc(b.x, b.y, b.size, 0, Math.PI * 2);
+                ctx.fill();
+            });
+            enemyBullets.forEach(b => {
+                ctx.fillStyle = b.color;
+                ctx.beginPath();
+                ctx.arc(b.x, b.y, b.size, 0, Math.PI * 2);
+                ctx.fill();
+            });
+
+            // 4. 체력바 그리기
+            drawHealthBar(player.x, player.y - 30, player.health, player.maxHealth, player.color);
+            drawHealthBar(enemy.x, enemy.y - 30, enemy.health, enemy.maxHealth, enemy.color);
+
+            // 5. 게임 오버 메시지
+            if (gameOver) {
+                ctx.fillStyle = 'white';
+                ctx.font = '60px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText(gameResult, canvas.width / 2, canvas.height / 2);
+            }
+        }
+        
+        function drawHealthBar(x, y, current, max, color) {
+            const width = 50;
+            const height = 8;
+            const healthRatio = current / max;
+
+            // 배경 (빨간색)
+            ctx.fillStyle = 'red';
+            ctx.fillRect(x - width / 2, y, width, height);
+
+            // 현재 체력 (지정 색상)
+            ctx.fillStyle = color;
+            ctx.fillRect(x - width / 2, y, width * healthRatio, height);
+            
+            // 테두리
+            ctx.strokeStyle = 'white';
+            ctx.strokeRect(x - width / 2, y, width, height);
+        }
+
+
+        // 게임 시작
+        requestAnimationFrame(updateGame); 
+    </script>
+</body>
+</html>
